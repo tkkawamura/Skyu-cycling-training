@@ -28,7 +28,7 @@ from services import github_log
 
 load_dotenv()
 
-APP_VERSION = "2026-12-01-claude-nochart-v72"
+APP_VERSION = "2026-12-01-claude-rest-label-v73"
 
 FUELING_SETS = {
     "高強度": (
@@ -90,7 +90,7 @@ SHORT_LABELS = {
     "2時間のZ2またはZ2上側": "Z2 2時間",
     "1時間半以内低強度": "低強度",
     "カロミル写真": "写真",
-    "補給なし": "なし",
+    "補給なし": "レスト",
     "低強度もしくはレスト": "低強度・レスト",
     "低強度（90分以内）": "低強度",
     "レスト": "レスト",
