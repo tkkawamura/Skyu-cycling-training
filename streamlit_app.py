@@ -28,7 +28,7 @@ from services import github_log
 
 load_dotenv()
 
-APP_VERSION = "2026-12-01-claude-nofuel-label-v74"
+APP_VERSION = "2026-12-04-claude-meal-app-v75"
 
 FUELING_SETS = {
     "高強度": (
@@ -1181,6 +1181,9 @@ def render_context(context: dict[str, Any]) -> None:
     paste_text = build_paste_text(context)
 
     render_copy_box(paste_text)
+    meal_link = meal_app_link(context.get("nutrition_plan"))
+    if meal_link:
+        st.link_button("🍚 ごはん記録に今日の目標を送る", meal_link, use_container_width=True)
     log = context.get("daily_log") or {}
     if log.get("ok"):
         st.caption("Intervals.icuのコメント欄に記録しました：" + str(log.get("text")).removeprefix(weekly_review.LOG_PREFIX).strip())
@@ -1850,6 +1853,45 @@ def summarize_histogram(rows: Any, unit: str, limit: int = 12) -> str | None:
     return ", ".join(parts) if parts else None
 
 
+MEAL_APP_URL = "https://claude.ai/artifact/WwiL47ijjv9zxcPHvLht4H"
+MEAL_APP_SLUG = "f27ca781-8b0b-45f6-b180-9670128c3f7a"
+
+
+def meal_app_link(plan: dict[str, Any] | None) -> str | None:
+    """Link to the S級ごはん記録 page carrying today's targets in its #hash (letters, digits and hyphens only)."""
+    if not plan or not plan.get("targets") or not plan.get("meals"):
+        return None
+    day = str(plan.get("today_jst") or datetime.now(ZoneInfo("Asia/Tokyo")).date().isoformat()).replace("-", "")
+
+    def pack(m: dict[str, Any]) -> list[str]:
+        return [str(round(float(m["kcal"]))), *(str(round(float(m[k]) * 10)) for k in ("p", "f", "c"))]
+
+    parts = ["sk", day, *pack(plan["targets"])]
+    for meal in list(plan["meals"].values())[:3]:
+        parts += pack(meal)
+    return f"{MEAL_APP_URL}#{'-'.join(parts)}"
+
+
+def markdown_meal_app_write(plan: dict[str, Any] | None) -> list[str]:
+    """Data for Claude to write today's targets into the S級ごはん記録 app (artifact db)."""
+    if not plan or not plan.get("targets") or not plan.get("meals"):
+        return []
+    t = plan["targets"]
+    names = {"朝（ライド後）": "朝", "昼": "昼", "夕": "夕"}
+    data = {
+        "target": {k: t[k] for k in ("kcal", "p", "f", "c")},
+        "mealTargets": {names.get(n, n): {k: m[k] for k in ("kcal", "p", "f", "c")} for n, m in plan["meals"].items()},
+    }
+    payload = {"slug": MEAL_APP_SLUG, "path": f"days/{plan.get('today_jst')}", "data": data}
+    return [
+        "## ごはん記録への書き込み用（ツールが使えるときだけ）",
+        "```json",
+        json.dumps(payload, ensure_ascii=False),
+        "```",
+        "",
+    ]
+
+
 def render_copy_box(text: str) -> None:
     escaped_text = escape(text)
     components.html(
@@ -1953,6 +1995,7 @@ def build_review_markdown(context: dict[str, Any]) -> str:
         "## 今日の栄養（ツール計算済み・数値も形式もこのまま転記）",
         *weekly_review.markdown_review(context.get("weekly_review")),
         *markdown_nutrition_plan(context.get("nutrition_plan"), manual),
+        *markdown_meal_app_write(context.get("nutrition_plan")),
         "",
         "## 目標進捗",
         *markdown_goal_progress(metrics, athlete_inputs),
@@ -2577,6 +2620,7 @@ def build_chatgpt_prompt() -> str:
         "- HRVと安静時心拍の28日平均は「直近28日平均との比較」の表にあります。この表を使って比較してください。\n"
         "- HRVは本人の直近28日平均を基準に解釈してください。平均より15%以上低い日は疲労のサインです（ツールの維持判定と同じ基準）。「今日の方針」が維持になっている日は、その理由と矛盾する評価をしないでください。\n"
         "- 「📊 週次レビュー」がある日（月曜）は、フィードバックの最後に2〜3行でコメントしてください（体重の推移と収支の予測が合っているか、提案が妥当か）。提案を採用するかは本人が決めるので、赤字の値を自分で変えて計算しないでください。X要約には入れないでください。\n"
+        "- 「ごはん記録への書き込み用」がある日は、回答を書き終えたあとで、claude-artifactsのツールでその値をアプリ「S級ごはん記録」に書き込んでください：db_getで同じslug・pathを読み、db_writeのop「merge」でdataを書く（文書があればifVersionに読んだversionを入れる）。entriesには触れない。ツールが使えない・失敗したときは何もせず、回答の最後に「ごはん記録に目標を入れられませんでした」と1行だけ書く。\n"
         "- 「実際の収支」が黒字の日は、炭水化物の下限による計画どおりの食べ増しです。食べ過ぎとは評価しないでください。\n"
         "- 体重、安静時心拍、睡眠スコア、HRV、フィットネス、ファティーグ、フォーム、W′balを評価の前提に利用してください。\n"
         "- サイクリングダイナミクスは、Power Phase、Peak Power Phase、Platform Center Offset、左右バランス、Torque Effectiveness、Pedal Smoothnessの値がある場合だけ評価してください。\n"
