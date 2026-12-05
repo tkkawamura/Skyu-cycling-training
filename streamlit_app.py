@@ -28,7 +28,7 @@ from services import github_log
 
 load_dotenv()
 
-APP_VERSION = "2026-12-04-claude-meal-app-v75"
+APP_VERSION = "2026-12-06-claude-walks-v76"
 
 FUELING_SETS = {
     "高強度": (
@@ -306,7 +306,7 @@ def generate_context(
         "fit_analysis_source": fit_source,
     }
     compact_fit_context = build_compact_fit_context(fit_context)
-    same_day_rides = build_same_day_rides(intervals_payload, compact_fit_context)
+    same_day_rides = build_same_day_rides(intervals_payload, compact_fit_context, (manual_inputs or {}).get("day_type_key"))
     nutrition_plan = build_nutrition_plan(manual_inputs, same_day_rides, intervals_payload.get("trend"), metrics.get("weight"))
     output = {
         "schema_version": "cycling_training_review_context.v2",
@@ -709,9 +709,24 @@ def is_run(activity: dict[str, Any]) -> bool:
     return "run" in str(activity.get("type", "")).lower()
 
 
-def build_same_day_rides(intervals_payload: dict[str, Any], fit_context: dict[str, Any] | None) -> dict[str, Any] | None:
+RESTING_KCAL_PER_MIN = 1.0  # roughly BMR/1440; removed from walk/other calories so daily life kcal isn't double counted
+WALK_NET_KCAL_PER_KG_KM = 0.5
+
+
+def is_walk(activity: dict[str, Any]) -> bool:
+    sport = str(activity.get("type", "")).lower()
+    return "walk" in sport or "hike" in sport
+
+
+def build_same_day_rides(
+    intervals_payload: dict[str, Any], fit_context: dict[str, Any] | None, day_type: str | None = None
+) -> dict[str, Any] | None:
     latest = intervals_payload.get("latest_ride") or {}
     latest_date = parse_app_date(latest.get("date") or latest.get("start_time"))
+    today = datetime.now(ZoneInfo("Asia/Tokyo")).date()
+    all_activities = [item for item in (intervals_payload.get("recent_activities") or []) if isinstance(item, dict)]
+    if any(parse_app_date(item.get("date") or item.get("start_time")) == today for item in all_activities):
+        latest_date = today  # count everything done today, even if the analyzed ride is from an earlier day
     if not latest_date:
         return None
     fit_work_kj = to_float((((fit_context or {}).get("llm_summary") or {}).get("session_summary") or {}).get("total_work_kj"))
@@ -720,15 +735,30 @@ def build_same_day_rides(intervals_payload: dict[str, Any], fit_context: dict[st
     activities = [item for item in (intervals_payload.get("recent_activities") or []) if isinstance(item, dict)]
     if not any(str(item.get("id")) == str(latest.get("id")) for item in activities):
         activities.append({**latest, "type": latest.get("type") or "Ride"})
+    skipped_walks = 0
     for activity in activities:
-        if not isinstance(activity, dict) or not (is_ride(activity) or is_run(activity)):
+        if not isinstance(activity, dict):
             continue
         if parse_app_date(activity.get("date") or activity.get("start_time")) != latest_date:
             continue
         analyzed = str(activity.get("id")) == str(latest.get("id"))
         work_kj = to_float(activity.get("work_kj"))
         work_source = "intervals"
-        if is_run(activity):
+        if not (is_ride(activity) or is_run(activity)):
+            # Walks and other sessions: net calories (minus resting burn). On 外出 days walking is already in life kcal.
+            if is_walk(activity) and day_type == "外出":
+                skipped_walks += 1
+                continue
+            calories = to_float(activity.get("calories"))
+            minutes = (to_float(activity.get("moving_time")) or 0) / 60
+            distance_km = (to_float(activity.get("distance")) or 0) / 1000
+            if calories:
+                work_kj, work_source = round(max(0.0, calories - minutes * RESTING_KCAL_PER_MIN), 1), "net_calories"
+            elif is_walk(activity) and distance_km and body_mass_kg:
+                work_kj, work_source = round(distance_km * body_mass_kg * WALK_NET_KCAL_PER_KG_KM, 1), "walk_estimate"
+            else:
+                continue
+        elif is_run(activity):
             # Running power kJ is not comparable to cycling kJ: use burned kcal instead.
             calories = to_float(activity.get("calories"))
             distance_km = (to_float(activity.get("distance")) or 0) / 1000
@@ -771,15 +801,19 @@ def build_same_day_rides(intervals_payload: dict[str, Any], fit_context: dict[st
         "ride_count": len(rides),
         "total_work_kj": round(total, 1) if rides else None,
         "rides": rides,
+        "skipped_walks": skipped_walks,
     }
 
 
 def markdown_same_day_rides(same_day: dict[str, Any] | None) -> list[str]:
+    if same_day and not same_day.get("rides") and same_day.get("skipped_walks"):
+        return [f"- 外出の日なので、ウォーキング{same_day.get('skipped_walks')}本は生活分に含めて数えていません。", ""]
     if not same_day or not same_day.get("rides"):
         return []
     rows = [
-        f"- 対象日: {same_day.get('date')} / ライド数: {same_day.get('ride_count')}本 / 合計仕事量: {format_int_unit(same_day.get('total_work_kj'), 'kJ') or '-'}",
-        "- 詳細なFIT解析は「詳細解析=○」の1本のみ。栄養計算のライドkJは合計仕事量を使う。ランはランニングパワーではなく消費kcalで数える（FITセッション要約の仕事量とは一致しない）。",
+        f"- 対象日: {same_day.get('date')} / 運動数: {same_day.get('ride_count')}本 / 合計仕事量: {format_int_unit(same_day.get('total_work_kj'), 'kJ') or '-'}",
+        "- 詳細なFIT解析は「詳細解析=○」の1本のみ。栄養計算の運動分は合計仕事量を使う。ランは消費kcal、ウォーキングなどは消費kcalから安静分（1分1kcal）を引いた値で数える（外出の日のウォーキングは生活分に含むので数えない）。",
+        *([f"- 外出の日なので、ウォーキング{same_day.get('skipped_walks')}本は生活分に含めて数えていません。"] if same_day.get("skipped_walks") else []),
         "|開始|名前|時間|TSS|平均P|加重P|仕事量|詳細解析|",
         "|---|---|---:|---:|---:|---:|---:|---|",
     ]
@@ -789,6 +823,10 @@ def markdown_same_day_rides(same_day: dict[str, Any] | None) -> list[str]:
             work += "（推定）"
         elif ride.get("work_kj_source") == "calories":
             work = (format_int_unit(ride.get("work_kj"), "kcal") or "-") + "（消費kcal）"
+        elif ride.get("work_kj_source") == "net_calories":
+            work = (format_int_unit(ride.get("work_kj"), "kcal") or "-") + "（消費kcal−安静分）"
+        elif ride.get("work_kj_source") == "walk_estimate":
+            work = (format_int_unit(ride.get("work_kj"), "kcal") or "-") + "（距離×体重の推定）"
         elif ride.get("work_kj_source") == "run_estimate":
             work = (format_int_unit(ride.get("work_kj"), "kcal") or "-") + "（距離×体重の推定）"
         start = str(ride.get("start_time") or "-").replace("T", " ")[:16]
