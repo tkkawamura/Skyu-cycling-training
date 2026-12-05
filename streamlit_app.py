@@ -28,7 +28,7 @@ from services import github_log
 
 load_dotenv()
 
-APP_VERSION = "2026-12-06-claude-ghcheck-v77"
+APP_VERSION = "2026-12-06-claude-linkbtn-v78"
 
 FUELING_SETS = {
     "高強度": (
@@ -1225,7 +1225,7 @@ def render_context(context: dict[str, Any]) -> None:
     render_copy_box(paste_text)
     meal_link = meal_app_link(context.get("nutrition_plan"))
     if meal_link:
-        st.link_button("🍚 ごはん記録に今日の目標を送る", meal_link, use_container_width=True)
+        st.link_button("🍚 ごはん記録に目標を送る（自動で入らなかったとき用）", meal_link, use_container_width=True)
     log = context.get("daily_log") or {}
     if log.get("ok"):
         st.caption("Intervals.icuのコメント欄に記録しました：" + str(log.get("text")).removeprefix(weekly_review.LOG_PREFIX).strip())
@@ -1494,6 +1494,15 @@ def inject_styles() -> None:
         }
         [data-testid="stForm"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
             min-width: 0 !important;
+        }
+        [data-testid^="stBaseLinkButton"], [data-testid="stLinkButton"] a {
+            background: transparent !important;
+            border: 1px solid #FC6719 !important;
+            color: #FC6719 !important;
+        }
+        [data-testid^="stBaseLinkButton"] p, [data-testid="stLinkButton"] a p {
+            color: #FC6719 !important;
+            font-weight: 700;
         }
         [data-testid="stButtonGroup"], [data-testid="stButtonGroup"] > div {
             width: 100% !important;
