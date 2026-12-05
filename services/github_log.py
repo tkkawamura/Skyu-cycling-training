@@ -61,3 +61,28 @@ def save_report(token: str, repo: str, day: date, text: str) -> str:
     if saved.status_code >= 400:
         raise GitHubLogError(f"GitHubへの日報の保存に失敗しました（{saved.status_code}）")
     return path
+
+
+def diagnose(token: str, repo: str) -> list[str]:
+    """Read-only checks for the logs setup. Never returns the token itself."""
+    lines = [f"トークン: {'あり' if token else 'なし'}（{'github_pat_形式' if token.startswith('github_pat_') else '形式が違う' if token else '-'}）", f"リポジトリ: {repo}"]
+    if not token:
+        return lines
+    headers = _headers(token)
+    for label, url, params in (
+        ("リポジトリ", f"{API}/repos/{repo}", None),
+        ("logsブランチ", f"{API}/repos/{repo}/git/ref/heads/{BRANCH}", None),
+        ("日報フォルダ", f"{API}/repos/{repo}/contents/logs", {"ref": BRANCH}),
+    ):
+        try:
+            response = requests.get(url, headers=headers, params=params, timeout=TIMEOUT, allow_redirects=False)
+            extra = ""
+            if response.status_code == 200 and label == "リポジトリ":
+                perms = (response.json().get("permissions") or {})
+                extra = f" 書き込み権限={'あり' if perms.get('push') else 'なし'} 名前={response.json().get('full_name')}"
+            elif response.status_code in (301, 302, 307):
+                extra = f" 移動先={response.headers.get('Location')}"
+            lines.append(f"{label}: {response.status_code}{extra}")
+        except Exception as exc:  # noqa: BLE001
+            lines.append(f"{label}: エラー {type(exc).__name__}")
+    return lines

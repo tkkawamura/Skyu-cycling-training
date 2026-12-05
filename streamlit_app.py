@@ -28,7 +28,7 @@ from services import github_log
 
 load_dotenv()
 
-APP_VERSION = "2026-12-06-claude-walks-v76"
+APP_VERSION = "2026-12-06-claude-ghcheck-v77"
 
 FUELING_SETS = {
     "高強度": (
@@ -108,6 +108,10 @@ def main() -> None:
     st.caption(f"アプリ版: {APP_VERSION}")
 
     render_strava_setup()
+    if st.query_params.get("check") == "github":
+        token = str(secret_or_env("GITHUB_TOKEN", "") or "")
+        repo = str(secret_or_env("GITHUB_REPO", "tkkawamura/Skyu-cycling-training") or "tkkawamura/Skyu-cycling-training")
+        st.code("\n".join(github_log.diagnose(token, repo)))
 
     lookback_days = max(LONG_HISTORY_DAYS, int_setting("LOOKBACK_DAYS", LONG_HISTORY_DAYS))
     intervals_snapshot = load_intervals_snapshot(lookback_days)
