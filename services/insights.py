@@ -79,7 +79,24 @@ def _ef(item: dict[str, Any]) -> float | None:
     return float(np_w) / float(hr) if np_w and hr else None
 
 
+def _similar_effort(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Same kind of session: intensity (IF, else NP) and moving time close enough to compare EF / decoupling."""
+    ia, ib = a.get("intensity"), b.get("intensity")
+    if ia and ib:
+        ia, ib = (ia / 100 if ia > 3 else ia), (ib / 100 if ib > 3 else ib)
+        if abs(ia - ib) > 0.05:
+            return False
+    else:
+        na, nb = a.get("weighted_average_watts") or a.get("average_watts"), b.get("weighted_average_watts") or b.get("average_watts")
+        if not na or not nb or abs(na - nb) / na > 0.07:
+            return False
+    da, db = a.get("moving_time"), b.get("moving_time")
+    return bool(da and db and abs(da - db) / da <= 0.25)
+
+
 def find_previous_same_menu(latest: dict[str, Any] | None, activities: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str]:
+    """Most recent earlier ride of the same kind. A shared workout name only counts when the effort also matches
+    (Zwift reuses names like "#2 Z2 inter" for different workouts)."""
     if not latest or not _is_ride(latest):
         return None, ""
     latest_id = str(latest.get("id"))
@@ -93,18 +110,11 @@ def find_previous_same_menu(latest: dict[str, Any] | None, activities: list[dict
     key = _name_key(latest.get("name"))
     if key:
         for item in older:
-            if _name_key(item.get("name")) == key:
-                return item, "同じ名前のメニュー"
-    np_w = latest.get("weighted_average_watts")
-    dur = latest.get("moving_time")
-    if not np_w or not dur:
-        return None, ""
+            if _name_key(item.get("name")) == key and _similar_effort(latest, item):
+                return item, "同じ名前で強度と時間も近いメニュー"
     for item in older:
-        other_np, other_dur = item.get("weighted_average_watts"), item.get("moving_time")
-        if not other_np or not other_dur:
-            continue
-        if abs(other_np - np_w) / np_w <= 0.07 and abs(other_dur - dur) / dur <= 0.25:
-            return item, "強度（NP±7%）と時間（±25%）が近いライド"
+        if _similar_effort(latest, item):
+            return item, "強度（IF±0.05、なければNP±7%）と時間（±25%）が近いライド"
     return None, ""
 
 

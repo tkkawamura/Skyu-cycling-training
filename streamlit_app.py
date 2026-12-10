@@ -28,7 +28,7 @@ from services import github_log
 
 load_dotenv()
 
-APP_VERSION = "2026-12-06-claude-linkbtn-v78"
+APP_VERSION = "2026-12-11-claude-wbal-fixes-v79"
 
 FUELING_SETS = {
     "高強度": (
@@ -940,8 +940,8 @@ def build_compact_fit_context(fit_context: dict[str, Any] | None) -> dict[str, A
             "available_metrics": llm.get("available_metrics"),
         },
         "segments": {
-            "auto_interval_segments": compact_segments(segments.get("auto_interval_segments"), 10),
-            "user_lap_segments": compact_segments(segments.get("user_lap_segments"), 10),
+            "auto_interval_segments": compact_segments(segments.get("auto_interval_segments"), 12),
+            "user_lap_segments": compact_segments(segments.get("user_lap_segments"), 20),
         },
         "coach_context": fit_context.get("coach_context"),
         "method_notes": limit_list(fit_context.get("method_notes"), 8),
@@ -971,6 +971,7 @@ def compact_segments(items: Any, limit: int) -> list[dict[str, Any]]:
                 "source": item.get("segment_source"),
                 "selected": item.get("selected"),
                 "start_s": item.get("start_s"),
+                "end_s": item.get("end_s"),
                 "duration_s": item.get("duration_s"),
                 "has_pedaling_dynamics": item.get("has_pedaling_dynamics"),
                 "power": item.get("power"),
@@ -1917,7 +1918,9 @@ def meal_app_link(plan: dict[str, Any] | None) -> str | None:
     def pack(m: dict[str, Any]) -> list[str]:
         return [str(round(float(m["kcal"]))), *(str(round(float(m[k]) * 10)) for k in ("p", "f", "c"))]
 
-    parts = ["sk", day, *pack(plan["targets"])]
+    meals = list(plan["meals"].values())[:3]
+    total = {k: sum(float(m[k]) for m in meals) for k in ("kcal", "p", "f", "c")}
+    parts = ["sk", day, *pack(total)]
     for meal in list(plan["meals"].values())[:3]:
         parts += pack(meal)
     return f"{MEAL_APP_URL}#{'-'.join(parts)}"
@@ -1929,9 +1932,11 @@ def markdown_meal_app_write(plan: dict[str, Any] | None) -> list[str]:
         return []
     t = plan["targets"]
     names = {"朝（ライド後）": "朝", "昼": "昼", "夕": "夕"}
+    meals = {names.get(n, n): {k: m[k] for k in ("kcal", "p", "f", "c")} for n, m in plan["meals"].items()}
+    # The meal app's target is the three meals only (training fueling is excluded, as in カロミル).
     data = {
-        "target": {k: t[k] for k in ("kcal", "p", "f", "c")},
-        "mealTargets": {names.get(n, n): {k: m[k] for k in ("kcal", "p", "f", "c")} for n, m in plan["meals"].items()},
+        "target": {k: round(sum(m[k] for m in meals.values()), 1 if k != "kcal" else None) for k in ("kcal", "p", "f", "c")},
+        "mealTargets": meals,
     }
     payload = {"slug": MEAL_APP_SLUG, "path": f"days/{plan.get('today_jst')}", "data": data}
     return [
@@ -2226,6 +2231,7 @@ def markdown_physiology(fit: dict[str, Any] | None) -> list[str]:
         f"|CP超過時間|{display(critical.get('time_above_cp_s'), '秒')}|",
         f"|CP超過仕事量|{display(critical.get('work_above_cp_kj'), 'kJ')}|",
         f"|Severe bout数|{display(critical.get('severe_domain_bout_count'))}|",
+        f"|W′balモデル|{display((physiology.get('w_prime_balance') or {}).get('method_label'))}|",
         f"|最低W′bal|{display(wbal.get('min_balance_kj'), 'kJ')} / {display(wbal.get('min_balance_pct'), '%')}|",
         f"|終了時W′bal|{display(wbal.get('end_balance_kj'), 'kJ')} / {display(wbal.get('end_balance_pct'), '%')}|",
         f"|W′消費|{display(wbal.get('total_depletion_kj'), 'kJ')}|",
@@ -2291,16 +2297,16 @@ def markdown_lap_table(laps: Any) -> list[str]:
     if not isinstance(laps, list) or not laps:
         return []
     rows = [
-        "|ID|区間|時間|平均/加重P|CP比|仕事量|HR|ケイデンス/速度|EF/デカップリング|PD|",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        "|ID|区間|時間|平均/加重P|CP比|仕事量|HR|ケイデンス/速度|EF/デカップリング|W'（底/終了）|PD|",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
-    for item in laps[:8]:
+    for item in laps[:20]:
         if not isinstance(item, dict):
             continue
         power = item.get("power") or {}
         hr = item.get("heart_rate") or {}
         move = item.get("movement") or {}
-        rows.append(format_segment_row(item, power, hr, move, include_role=False, include_wbal=False))
+        rows.append(format_segment_row(item, power, hr, move, include_role=False, include_wbal=True))
     return rows if len(rows) > 2 else []
 
 
@@ -2621,6 +2627,9 @@ def display_interval_wbal(item: dict[str, Any]) -> str:
     w_prime = item.get("w_prime") or {}
     if not isinstance(w_prime, dict):
         w_prime = {}
+    min_kj, end_kj = w_prime.get("min_kj"), w_prime.get("end_kj")
+    if min_kj is not None and end_kj is not None:
+        return f"{min_kj:.1f}kJ({w_prime.get('min_pct', 0):.0f}%) / {end_kj:.1f}kJ({w_prime.get('end_pct', 0):.0f}%)"
     values = [
         format_int_unit(first_existing(w_prime, "min_kj", "minimum_kj", "min_balance_kj"), "kJ"),
         format_int_unit(first_existing(w_prime, "end_kj", "ending_kj", "end_balance_kj"), "kJ"),
@@ -2676,7 +2685,7 @@ def build_chatgpt_prompt() -> str:
         "- 体重、安静時心拍、睡眠スコア、HRV、フィットネス、ファティーグ、フォーム、W′balを評価の前提に利用してください。\n"
         "- サイクリングダイナミクスは、Power Phase、Peak Power Phase、Platform Center Offset、左右バランス、Torque Effectiveness、Pedal Smoothnessの値がある場合だけ評価してください。\n"
         "- サイクリングダイナミクス診断でmissingの項目は、推測せず「FITに未収録または未検出」と扱ってください。\n"
-        "- W′の評価は、CP / W′セクションの最低W′bal、終了W′bal、W′消費、20%以下時間を使ってください。\n"
+        "- W′の評価は、CP / W′セクションの最低W′bal、終了W′bal、W′消費、20%以下時間と、各区間・各LapのW′（底/終了）を使ってください。W′balはIntervals.icuと同じ回復が速いモデル（Skiba 2015 differential）で計算しています。\n"
         "- W′は設定最大値、最低W′bal、W′ドロップ、残量を比較し、高強度でどこまで掘れたか、どれだけ余ったかを評価してください。\n"
         "- 利用可能な指標と指標の有無を先に確認し、使える値だけで評価してください。\n"
         "- missing / removed / not_applicable / null / sample_count=0 の指標は使わないでください。\n"

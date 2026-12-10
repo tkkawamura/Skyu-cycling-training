@@ -44,6 +44,10 @@ class FitActivityContextBuilder:
         user_laps = self._user_lap_segments(records, laps, load)
         interval_lap_comparison = self._interval_lap_comparison(auto_segments, user_laps)
         w_prime_series = self._w_prime_balance_series(records)
+        wbal_kj = w_prime_series.pop("kj_by_record", None)
+        if wbal_kj:
+            for seg in [*auto_segments, *user_laps]:
+                annotate_segment_wbal(seg, records, wbal_kj, float(self.athlete.w_prime_kj))
         duration_curves = self._duration_curves(records)
         distributions = self._distributions(records)
         metric_presence = self._metric_presence(records, auto_segments, user_laps, duration_curves)
@@ -272,6 +276,15 @@ class FitActivityContextBuilder:
         segments = [self._segment(records, start, end, f"seg_{i + 1:02d}", "auto_interval_detection", cp) for i, (start, end) in enumerate(ranges[:12])]
         segments.sort(key=lambda seg: seg["power"]["load_score"] or 0, reverse=True)
         selected_ids = {seg["segment_id"] for seg in segments[:4]}
+        # A set of repeats (same power and length as the top picks) is selected whole, e.g. VO2 5 min x 5.
+        top = segments[:4]
+        if top:
+            ref_p = sum(seg["power"].get("mean_w") or 0 for seg in top) / len(top)
+            ref_d = sorted(seg["duration_s"] for seg in top)[len(top) // 2]
+            for seg in segments[4:]:
+                p = seg["power"].get("mean_w") or 0
+                if ref_p and abs(p - ref_p) / ref_p <= 0.05 and ref_d and abs(seg["duration_s"] - ref_d) / ref_d <= 0.2:
+                    selected_ids.add(seg["segment_id"])
         segments.sort(key=lambda seg: seg["start_s"])
         for seg in segments:
             seg["selected"] = seg["segment_id"] in selected_ids
@@ -455,8 +468,8 @@ class FitActivityContextBuilder:
             },
             "w_prime": {
                 "w_prime_balance": "available" if self.athlete.critical_power_w else "missing",
-                "auto_segments": "not_applicable",
-                "user_laps": "not_applicable",
+                "auto_segments": "available" if self.athlete.critical_power_w and self.athlete.w_prime_kj else "not_applicable",
+                "user_laps": "available" if self.athlete.critical_power_w and self.athlete.w_prime_kj else "not_applicable",
             },
             "laps": {"user_lap_segments": status(laps), "count": len(laps)},
             "duration_curves": {
@@ -543,48 +556,63 @@ class FitActivityContextBuilder:
         }
 
     def _w_prime_balance_series(self, records: list[dict[str, Any]]) -> dict[str, Any]:
+        """W′bal with Skiba's differential model (2015), the fast-recovery model that matches Intervals.icu's chart.
+
+        Above CP:  W′ -= (P - CP) * dt
+        Below CP:  W′ += (CP - P) * (W′0 - W′) / W′0 * dt
+        Missing power counts as 0 W (recovery). One value per record, so segments can read their own W′bal.
+        """
         cp = self.athlete.critical_power_w
         w_prime_kj = self.athlete.w_prime_kj
-        powers = values(records, "power")
-        if not cp or not w_prime_kj or not powers:
+        if not cp or not w_prime_kj or not values(records, "power"):
             return {
                 "method": "critical_power_w_prime_balance_preliminary",
                 "summary": {},
                 "notes": ["critical_power_w or w_prime_kj not provided"],
             }
 
-        balance = float(w_prime_kj)
+        capacity_j = float(w_prime_kj) * 1000.0
+        balance = capacity_j
         min_balance = balance
         total_depletion = 0.0
         total_recovery = 0.0
         below_20 = 0
-        tau_s = 546.0
         series: list[float] = []
-        for power in powers:
+        by_record: list[float] = []
+        prev_t = None
+        for row in records:
+            t = row.get("elapsed_s")
+            dt = 1.0 if prev_t is None or t is None else max(0.0, min(float(t) - float(prev_t), 10.0)) or 1.0
+            prev_t = t if t is not None else prev_t
+            power = float(row["power"]) if row.get("power") is not None else 0.0
             if power > cp:
-                delta = (power - cp) / 1000.0
+                delta = (power - cp) * dt
                 balance = max(0.0, balance - delta)
                 total_depletion += delta
             else:
-                recovery = (float(w_prime_kj) - balance) * (1.0 - math.exp(-1.0 / tau_s))
-                balance = min(float(w_prime_kj), balance + recovery)
+                recovery = (cp - power) * (capacity_j - balance) / capacity_j * dt
+                balance = min(capacity_j, balance + recovery)
                 total_recovery += recovery
             min_balance = min(min_balance, balance)
-            if balance <= float(w_prime_kj) * 0.2:
-                below_20 += 1
-            series.append(balance / float(w_prime_kj) * 100)
+            if balance <= capacity_j * 0.2:
+                below_20 += int(round(dt))
+            by_record.append(balance / 1000.0)
+            if row.get("power") is not None:
+                series.append(balance / capacity_j * 100)
 
         return {
             "pct_series": series,
-            "method": "critical_power_w_prime_balance_preliminary_exponential_recovery",
+            "kj_by_record": by_record,
+            "method": "skiba_2015_differential",
+            "method_label": "Skiba 2015 differential（Intervals.icuのW′bal表示と同じ考え方の回復が速いモデル）",
             "summary": {
                 "capacity_kj": round_or_none(w_prime_kj, 1),
-                "min_balance_kj": round_or_none(min_balance, 1),
-                "min_balance_pct": round_or_none(min_balance / float(w_prime_kj) * 100, 1),
-                "end_balance_kj": round_or_none(balance, 1),
-                "end_balance_pct": round_or_none(balance / float(w_prime_kj) * 100, 1),
-                "total_depletion_kj": round_or_none(total_depletion, 1),
-                "total_recovery_kj": round_or_none(total_recovery, 1),
+                "min_balance_kj": round_or_none(min_balance / 1000.0, 1),
+                "min_balance_pct": round_or_none(min_balance / capacity_j * 100, 1),
+                "end_balance_kj": round_or_none(balance / 1000.0, 1),
+                "end_balance_pct": round_or_none(balance / capacity_j * 100, 1),
+                "total_depletion_kj": round_or_none(total_depletion / 1000.0, 1),
+                "total_recovery_kj": round_or_none(total_recovery / 1000.0, 1),
                 "time_below_20pct_s": below_20,
             },
             "points": "removed",
@@ -1093,3 +1121,26 @@ def chart_series(
         "decoupling_pct": decoupling(records),
         "has_wbal": any(p["wbal"] is not None for p in points),
     }
+
+
+def annotate_segment_wbal(seg: dict[str, Any], records: list[dict[str, Any]], wbal_kj: list[float], capacity_kj: float) -> None:
+    """Add start / min / end W′bal (kJ and %) to a segment from the per-record W′bal series."""
+    start_s, end_s = seg.get("start_s"), seg.get("end_s")
+    if start_s is None or end_s is None or not capacity_kj:
+        return
+    idx = [i for i, row in enumerate(records) if row.get("elapsed_s") is not None and start_s <= row["elapsed_s"] <= end_s]
+    if not idx:
+        return
+    window = [wbal_kj[i] for i in idx]
+    start_kj, min_kj, end_kj = window[0], min(window), window[-1]
+    seg["w_prime"] = {
+        "start_kj": round(start_kj, 1),
+        "min_kj": round(min_kj, 1),
+        "end_kj": round(end_kj, 1),
+        "min_pct": round(min_kj / capacity_kj * 100, 1),
+        "end_pct": round(end_kj / capacity_kj * 100, 1),
+    }
+    presence = (seg.get("metric_presence") or {}).get("w_prime")
+    if isinstance(presence, dict):
+        for key in presence:
+            presence[key] = "available"

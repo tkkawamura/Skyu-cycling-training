@@ -361,7 +361,7 @@ class IntervalsClient:
             "work_kj": joules_to_kj(first_value(item, "icu_joules", "joules", "work_joules")),
             "calories": number(first_value(item, "calories", "icu_calories", "kilojoules_calories")),
             "average_watts": number(first_value(item, "average_watts", "averageWatts", "Average Watts", "avg_power", "avgPower")),
-            "weighted_average_watts": number(first_value(item, "weighted_average_watts", "weightedAverageWatts", "Weighted Average Watts", "normalized_power", "normalizedPower", "power")),
+            "weighted_average_watts": number(first_value(item, "icu_weighted_avg_watts", "weighted_average_watts", "weightedAverageWatts", "Weighted Average Watts", "normalized_power", "normalizedPower", "power")),
             "average_heartrate": number(first_value(item, "average_heartrate", "averageHeartrate", "average_heart_rate", "avg_hr", "avgHr", "Average Heart Rate")),
             "fitness": number(first_value(item, "fitness", "ctl", "icu_ctl", "start_ctl", "ctl_start", "ctl_before", "pre_ctl")),
             "fatigue": number(first_value(item, "fatigue", "atl", "icu_atl", "start_atl", "atl_start", "atl_before", "pre_atl")),
